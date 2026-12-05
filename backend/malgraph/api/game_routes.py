@@ -89,6 +89,8 @@ def odd_practice_answer(body: PracticePick) -> dict[str, Any]:
 
 def _mystery_view(puzzle: dict[str, Any], play: dict[str, Any], correct: bool | None = None) -> dict[str, Any]:
     clues = mystery.sequence(puzzle, play)
+    close = mystery.right_anime(puzzle["answer"], play["guesses"])
+    found = mystery.ties(puzzle["answer"], [g for g in play["guesses"] if g not in close])
     out: dict[str, Any] = {
         "date": puzzle["date"],
         "total": len(clues),
@@ -96,7 +98,8 @@ def _mystery_view(puzzle: dict[str, Any], play: dict[str, Any], correct: bool | 
         "branch": play.get("branch"),  # how many anime clues came before the character clues, once they took over
         "used": play["clues"],  # clues shown when the game ended, for the score
         "guesses": [c["character"] for c in games.character_cards(play["guesses"])],
-        "right_anime": mystery.right_anime(puzzle["answer"], play["guesses"]),  # wrong guesses from the answer's anime
+        "right_anime": close,  # wrong guesses from the answer's anime
+        "ties": {g: [{"kind": t["kind"], "text": t["text"]} for t in ts] for g, ts in found.items()},  # what other wrong guesses share with the answer
         "solved": play["solved"],
         "done": play["done"],
     }
@@ -105,6 +108,7 @@ def _mystery_view(puzzle: dict[str, Any], play: dict[str, Any], correct: bool | 
     if play["done"]:
         out["clues"] = clues
         out["answer"] = games.character_cards([puzzle["answer"]])[0]
+        out["graph"] = mystery.graph_refs(puzzle["answer"], play["guesses"], found)
         if puzzle["date"] != "mine":  # games from your own list have no one to compare with
             out["summary"] = mystery.summary(puzzle)
     return out

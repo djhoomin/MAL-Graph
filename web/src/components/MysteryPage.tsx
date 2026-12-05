@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, errorText, mysteryApi, type GNode, type GraphPayload, type Mystery } from '../api'
 import { navigate } from '../useHashRoute'
 import { FieldBars, GameCard, HowTo } from './GameBits'
+import { ShowButton } from '../showOnGraph'
+
+const SAME = { va: 'same voice actor', creator: 'same creator', studio: 'same studio', season: 'same season' }
 
 type Mode = 'today' | 'mine'
 const MODE_KEY = 'malgraph.mystery.mode'
@@ -41,8 +44,9 @@ export function MysteryPage() {
           <p>Today's character is the same for everyone. You start with one clue, and the clues get more specific as they go, from how many anime the character is in down to the anime's title.</p>
           <p>To guess, type a character's name and pick them from the list. If you know the anime but not the name, type the anime's title instead and pick it, and you can choose from its characters, main characters first.</p>
           <p>Once you guess someone from the right anime, the clues switch from the anime to the character, to tell them apart from the rest of the cast.</p>
+          <p>A wrong guess from another anime can still be close. If your guess shares a Japanese voice actor, an original creator, a studio or an anime season with the character, you're told which, and the name, so you know where to look next.</p>
           <p>A wrong guess shows the next clue. You can also ask for the next clue without guessing, but your score is the number of clues you saw, so guessing early costs nothing. A wrong guess on the last clue ends the game, and so does giving up.</p>
-          <p>A new character comes at midnight UTC. Once you're done, you can see how many clues everyone else needed.</p>
+          <p>A new character comes at midnight UTC. Once you're done, you can see how many clues everyone else needed, and you can show the character on the graph with what their clues came from and how your guesses connect to them.</p>
           <p>From your list picks a main character from anime you've watched, so you're more likely to know them. You can play as many of those as you like, and they don't count towards today's scores.</p>
         </HowTo>
         <div className="segmented game-mode" role="group" aria-label="Which character">
@@ -75,6 +79,8 @@ function Game({ mine = false }: { mine?: boolean }) {
   useEffect(load, [load])
 
   const close = (g: GNode) => g.key != null && !!game?.right_anime?.includes(g.key)
+  const ties = (g: GNode) => game?.ties?.[String(g.key)] ?? []
+  const tag = (g: GNode) => (close(g) ? ['right anime'] : ties(g).map((t) => SAME[t.kind]))
 
   const move = async (action: 'clue' | 'guess' | 'give_up', guess?: GNode) => {
     if (!game) return
@@ -113,8 +119,8 @@ function Game({ mine = false }: { mine?: boolean }) {
               </div>
               <GuessBox disabled={busy} exclude={new Set(game.guesses.map((g) => g.id))} onGuess={(n) => void move('guess', n)} />
               {miss && (
-                <p className={close(miss) ? 'warn' : 'bad'}>
-                  It isn't {miss.name}{close(miss) ? ', but the anime is right.' : '.'}
+                <p className={close(miss) || ties(miss).length ? 'warn' : 'bad'}>
+                  It isn't {miss.name}{close(miss) ? ', but the anime is right.' : '.'} {ties(miss).map((t) => t.text).join(' ')}
                 </p>
               )}
               <div className="kmk-actions">
@@ -129,7 +135,7 @@ function Game({ mine = false }: { mine?: boolean }) {
           )}
           {game.guesses.length > 0 && !game.solved && (
             <div className="mystery-guesses muted small-text">
-              Guessed so far: {game.guesses.map((g) => (close(g) ? `${g.name} (right anime)` : g.name)).join(', ')}
+              Guessed so far: {game.guesses.map((g) => (tag(g).length ? `${g.name} (${tag(g).join(' and ')})` : g.name)).join(', ')}
             </div>
           )}
           {game.done && game.answer && <Result game={game} onAnother={mine ? load : undefined} />}
@@ -164,15 +170,15 @@ function Result({ game, onAnother }: { game: Mystery; onAnother?: () => void }) 
             <FieldBars rows={game.summary.by_clues} label={(v) => `${v} ${v === 1 ? 'clue' : 'clues'}`} mine={used} />
           </>
         )}
-        {onAnother ? (
-          <div className="kmk-actions">
+        <div className="kmk-actions">
+          {onAnother && (
             <button className="primary" onClick={onAnother}>
               Another character
             </button>
-          </div>
-        ) : (
-          <p className="muted small-text">A new character comes at midnight UTC.</p>
-        )}
+          )}
+          {game.graph && <ShowButton load={() => api.subgraph(game.graph!)} />}
+        </div>
+        {!onAnother && <p className="muted small-text">A new character comes at midnight UTC.</p>}
       </div>
     </div>
   )

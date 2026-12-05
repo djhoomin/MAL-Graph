@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { errorText, oddApi, type KmkCard, type OddDaily, type OddLink, type OddResult } from '../api'
+import { api, errorText, oddApi, type KmkCard, type OddDaily, type OddLink, type OddResult } from '../api'
 import { navigate } from '../useHashRoute'
 import { FieldBars, GameCard, HowTo } from './GameBits'
 import { scrollBehavior } from '../motion'
+import { ShowButton } from '../showOnGraph'
 
 /** On a phone the reveal sits below the cards, so a new round starts back at the top of the page. */
 const toTop = () => document.querySelector('.doc-page')?.scrollTo({ top: 0, behavior: scrollBehavior() })
@@ -23,7 +24,7 @@ export function OddPage() {
         <HowTo id="odd">
           <p>Each round shows four characters. Three of them have something in common, and the fourth doesn't. Tap the one you think is the odd one out.</p>
           <p>The link can be one of four things. The three can share a Japanese voice actor, they can be main characters in anime by the same studio, they can come from the same original creator, or they can be main characters in anime from the same season. The three never come from the same anime or its sequels, so the link takes a bit more thought than that.</p>
-          <p>Under each name is the character's best-known anime, which is a good hint. After you answer, the link is shown, and you can tap the name in it to look it up.</p>
+          <p>Under each name is the character's best-known anime, which is a good hint. After you answer, the link is shown, and you can tap the name in it to look it up, or show the four on the graph to see how the three connect.</p>
           <p>There are five rounds a day, and they're the same for everyone. Only your first pick in each round counts. Once you've played them, you can see how everyone else did and keep going with practice rounds, which are endless and don't count.</p>
         </HowTo>
         {practice ? <Practice onDaily={() => setPractice(false)} /> : <Daily onPractice={() => setPractice(true)} />}
@@ -231,6 +232,12 @@ function OddRound({ cards, result, busy, onPick, children }: { cards: KmkCard[];
               <LinkText link={l} />
             </p>
           ))}
+          {result.graph && (
+            <p>
+              {/* Selecting the shared node lights up the three it joins and leaves the odd one out dim. */}
+              <ShowButton load={() => api.subgraph(result.graph!)} select={result.graph.find((r) => r.startsWith('Person:') || r.startsWith('Studio:'))} />
+            </p>
+          )}
           {children}
         </div>
       )}

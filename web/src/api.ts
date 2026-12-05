@@ -409,6 +409,7 @@ export interface OddResult {
   correct: boolean
   answer: number // id of the odd one
   links: OddLink[] // what the other three share, main link first
+  graph?: string[] // node refs that draw the round, the shared node first when there is one
   players?: number // daily only: how many answered this round
   right?: number
 }
@@ -431,11 +432,13 @@ export interface Mystery {
   used: number // clues the player has seen, which is the score once solved
   guesses: GNode[]
   right_anime: number[] // ids of wrong guesses from the answer's anime or its franchise
+  ties: Record<string, { kind: 'va' | 'creator' | 'studio' | 'season'; text: string }[]> // what other wrong guesses share with the answer, by id
   branch: number | null // how many anime clues came before the character clues took over, once a guess got the anime
   solved: boolean
   done: boolean
   correct?: boolean // after a guess
   answer?: KmkCard // once done
+  graph?: string[] // once done: node refs for the answer, where its clues came from, and the guesses
   summary?: { players: number; solved: number; by_clues: Histogram[] }
   token?: string // a game from your own list
 }

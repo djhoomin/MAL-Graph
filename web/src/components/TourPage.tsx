@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { errorText, tourApi, type GraphPayload, type Tour, type TourBridge, type TourCluster, type TourCut, type TourDistance, type TourRec, type TourTeam, type TourThread, type TourTwins, type VoiceTour } from '../api'
-import { useSource, useStore } from '../store'
+import { useSource } from '../store'
 import { navigate } from '../useHashRoute'
+import { ShowButton } from '../showOnGraph'
 
 /** Each step's short name for the step chips and its longer name for the Next button. */
 const STEPS = [
@@ -47,23 +48,6 @@ function save(key: string, value: string) {
   } catch {
     /* storage blocked: the tour starts at the beginning next time */
   }
-}
-
-/** Put a cluster or a bridge on the graph by itself, then go and look at it. The graph is opened first and the
- *  nodes added once its canvas exists, so they're laid out on a canvas that has its size. */
-async function showOnGraph(load: () => Promise<GraphPayload>, select?: string) {
-  const payload = await load()
-  const { clear, setFilter, filters } = useStore.getState()
-  // The tour's links are mostly staff credits, which the graph hides by default.
-  // The voice tour's links go through characters, so those are switched on too.
-  if (!filters.rels.WORKED_ON || !filters.rels.VOICES || !filters.rels.HAS_CHARACTER || !filters.labels.Character)
-    setFilter({ rels: { ...filters.rels, WORKED_ON: true, VOICES: true, HAS_CHARACTER: true }, labels: { ...filters.labels, Character: true } })
-  clear()
-  navigate('')
-  setTimeout(() => {
-    useStore.getState().mergePayload(payload)
-    if (select) useStore.getState().select(select)
-  }, 150)
 }
 
 /** The graph tour: questions about your list that only the graph's structure can answer. */
@@ -186,29 +170,6 @@ function Lesson({ title, query, note, more, children }: { title: string; query: 
         </details>
       )}
     </aside>
-  )
-}
-
-function ShowButton({ load, select }: { load: () => Promise<GraphPayload>; select?: string }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  return (
-    <>
-      <button
-        onClick={() => {
-          setBusy(true)
-          setError(null)
-          showOnGraph(load, select).catch((e) => {
-            setError(errorText(e))
-            setBusy(false)
-          })
-        }}
-        disabled={busy}
-      >
-        {busy ? 'Loading…' : 'Show on the graph'}
-      </button>
-      {error && <span className="error small-text">{error}</span>}
-    </>
   )
 }
 

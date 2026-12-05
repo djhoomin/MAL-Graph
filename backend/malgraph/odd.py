@@ -113,6 +113,22 @@ def links(rnd: dict[str, Any]) -> list[dict[str, str]]:
     return [x if isinstance(x, dict) else {"text": x} for x in rnd["links"]]
 
 
+def graph_refs(rnd: dict[str, Any]) -> list[str]:
+    """The round as node refs for the graph: the name the three share, the anime that give them the link, and the four
+    characters, with the best-known anime of any that has no anime yet. Rounds made before the key was stored get
+    the characters and their anime only."""
+    trio = [c for c in rnd["cards"] if c != rnd["answer"]]
+    via: dict[int, int | None] = {}
+    refs: list[str] = []
+    if "key" in rnd:
+        kind = rnd["key"].split(":", 1)[0]
+        via = games.links_of(trio, [kind]).get(rnd["key"], {"via": {}})["via"]
+        refs = games.link_refs(rnd["key"], via)
+    best = games.best_anime([c for c in rnd["cards"] if via.get(c) is None])
+    refs += [f"Anime:{a}" for a in best.values()] + [f"Character:{c}" for c in rnd["cards"]]
+    return list(dict.fromkeys(refs))
+
+
 def _shared(f: Facts, chars: list[int]) -> set[str]:
     return set.intersection(*(f.feats[c] for c in chars))
 
@@ -143,7 +159,7 @@ def make_round(f: Facts, rng: random.Random, kind: str, used: set[int] = frozens
             also = sorted(k for k in _shared(f, trio) if k != key and not k.startswith("anime:"))
             # Each of the three shows the anime that carries the link, since their best-known one may not.
             shown = {str(c): f.via[(c, key)][1] for c in trio if (c, key) in f.via}
-            return {"cards": cards, "answer": odd, "links": [describe(f, k) for k in [key, *also]], "shown": shown}
+            return {"cards": cards, "answer": odd, "key": key, "links": [describe(f, k) for k in [key, *also]], "shown": shown}
     return None
 
 
@@ -200,6 +216,7 @@ def reveal(puzzle: dict[str, Any], index: int, pick: int) -> dict[str, Any]:
         "correct": pick == rnd["answer"],
         "answer": rnd["answer"],
         "links": links(rnd),
+        "graph": graph_refs(rnd),
         "players": len(picks),
         "right": sum(1 for p in picks if p == rnd["answer"]),
     }
@@ -255,4 +272,4 @@ def answer_practice(token: str, pick: int) -> dict[str, Any] | None:
     if not entry:
         return None
     rnd = entry[1]
-    return {"pick": pick, "correct": pick == rnd["answer"], "answer": rnd["answer"], "links": links(rnd)}
+    return {"pick": pick, "correct": pick == rnd["answer"], "answer": rnd["answer"], "links": links(rnd), "graph": graph_refs(rnd)}

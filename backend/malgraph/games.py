@@ -188,6 +188,50 @@ def popular_characters(limit: int) -> list[int]:
     return [r["id"] for r in rows]
 
 
+def best_anime(ids: list[int]) -> dict[int, int]:
+    """Character id -> the id of their best-known anime, in any role."""
+    best: dict[int, int] = {}
+    for r in db.run(
+        "MATCH (a:Anime)-[:HAS_CHARACTER]->(c:Character) WHERE c.id IN $ids RETURN c.id AS cid, a.id AS aid ORDER BY coalesce(a.members, 0) DESC",
+        ids=ids,
+    ):
+        best.setdefault(r["cid"], r["aid"])
+    return best
+
+
+# How a character gets each kind of link, as Odd one out defines them. The season link has no node of its own.
+LINKS = {
+    "va": "MATCH (p:Person)-[:VOICES {language: 'Japanese'}]->(c:Character) WHERE c.id IN $ids "
+          "RETURN DISTINCT c.id AS c, toString(p.id) AS k, p.name AS name, null AS a, 0 AS m",
+    "creator": "MATCH (p:Person)-[w:WORKED_ON]->(a:Anime)-[:HAS_CHARACTER {role: 'Main'}]->(c:Character) "
+               "WHERE c.id IN $ids AND 'Original Creator' IN w.positions "
+               "RETURN c.id AS c, toString(p.id) AS k, p.name AS name, a.id AS a, coalesce(a.members, 0) AS m",
+    "studio": "MATCH (s:Studio)<-[:PRODUCED_BY]-(a:Anime)-[:HAS_CHARACTER {role: 'Main'}]->(c:Character) WHERE c.id IN $ids "
+              "RETURN c.id AS c, toString(s.id) AS k, s.name AS name, a.id AS a, coalesce(a.members, 0) AS m",
+    "season": "MATCH (a:Anime)-[:HAS_CHARACTER {role: 'Main'}]->(c:Character) WHERE c.id IN $ids AND a.year IS NOT NULL AND a.season IS NOT NULL "
+              "RETURN c.id AS c, toString(a.year) + '-' + a.season AS k, null AS name, a.id AS a, coalesce(a.members, 0) AS m",
+}
+HUBS = {"va": "Person", "creator": "Person", "studio": "Studio"}
+
+
+def links_of(ids: list[int], kinds: list[str] = list(LINKS)) -> dict[str, dict[str, Any]]:
+    """Every link these characters have, by key ("studio:<id>"): its name, and for each character the best-known
+    anime that gives them the link (None for a voice actor, who links to the character directly)."""
+    out: dict[str, dict[str, Any]] = {}
+    for kind in kinds:
+        for r in db.run(LINKS[kind] + " ORDER BY m DESC", ids=ids):
+            link = out.setdefault(f"{kind}:{r['k']}", {"name": r["name"], "via": {}})
+            link["via"].setdefault(r["c"], r["a"])
+    return out
+
+
+def link_refs(key: str, via: dict[int, int | None]) -> list[str]:
+    """Node refs that draw a link on the graph: the shared node, if the link has one, and the anime that carry it."""
+    kind, k = key.split(":", 1)
+    hub = [f"{HUBS[kind]}:{k}"] if kind in HUBS else []
+    return hub + [f"Anime:{a}" for a in via.values() if a is not None]
+
+
 def franchises() -> dict[int, int]:
     """Anime id -> franchise id, joining sequels, prequels, side stories and the like. Crossovers ("Other" and
     "Character" relations) don't join franchises. Anime without relations are missing and are their own franchise."""

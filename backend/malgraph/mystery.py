@@ -278,6 +278,68 @@ def right_anime(answer: int, guesses: list[int]) -> list[int]:
     return [g for g in wrong if shows.get(g, set()) & target]
 
 
+TIE_KINDS = ["va", "creator", "studio", "season"]  # most telling first
+SEASON_NAMES = {"winter": "Winter", "spring": "Spring", "summer": "Summer", "fall": "Fall"}
+
+
+def _tie_text(kind: str, key: str, name: str | None) -> str:
+    if kind == "season":
+        year, season = key.split(":", 1)[1].split("-")
+        return f"Both are main characters in anime from {SEASON_NAMES.get(season, season.capitalize())} {year}."
+    return {
+        "va": f"Both are voiced by {games.natural(name)} in Japanese.",
+        "creator": f"Both were created by {games.natural(name)}.",
+        "studio": f"Both are main characters in anime by {name}.",
+    }[kind]
+
+
+def ties(answer: int, guesses: list[int]) -> dict[int, list[dict[str, Any]]]:
+    """What each wrong guess shares with the answer, one link of each kind at most: a Japanese voice actor, an original
+    creator, a studio or an anime season, as Odd one out counts them. A tip that the game runs on the graph's links."""
+    wrong = [g for g in guesses if g != answer]
+    if not wrong:
+        return {}
+    out: dict[int, list[dict[str, Any]]] = {}
+    links = games.links_of([answer, *wrong], TIE_KINDS)
+    for kind in TIE_KINDS:
+        for g in wrong:
+            key = next((k for k, l in links.items() if k.startswith(f"{kind}:") and answer in l["via"] and g in l["via"]), None)
+            if key:
+                via = {c: links[key]["via"][c] for c in (answer, g)}
+                out.setdefault(g, []).append({"kind": kind, "text": _tie_text(kind, key, links[key]["name"]), "refs": games.link_refs(key, via)})
+    return out
+
+
+def graph_refs(answer: int, guesses: list[int], found: dict[int, list[dict[str, Any]]]) -> list[str]:
+    """The finished game as node refs for the graph: the answer with the anime, studio, genres, voice actor and creator
+    their clues came from, and each wrong guess with what it shares with the answer, or else its best-known anime."""
+    best = games.best_anime([answer, *guesses])
+    refs = [f"Character:{answer}"]
+    if answer in best:
+        a = best[answer]
+        refs.append(f"Anime:{a}")
+        refs += [f"{r['label']}:{r['id']}" for r in db.run(
+            "MATCH (:Anime {id: $a})-[:PRODUCED_BY]->(s:Studio) RETURN 'Studio' AS label, s.id AS id "
+            "UNION MATCH (:Anime {id: $a})-[:HAS_GENRE]->(g:Genre) WHERE g.kind IN ['genre', 'theme'] "
+            "AND NOT g.name IN ['Hentai', 'Erotica', 'Ecchi'] RETURN 'Genre' AS label, g.id AS id "
+            "UNION MATCH (p:Person)-[w:WORKED_ON]->(:Anime {id: $a}) WHERE 'Original Creator' IN w.positions RETURN 'Person' AS label, p.id AS id",
+            a=a,
+        )]
+    va = db.run(
+        "MATCH (p:Person)-[v:VOICES {language: 'Japanese'}]->(:Character {id: $id}) "
+        "RETURN p.id AS id ORDER BY coalesce(v.rank, 999), coalesce(p.favorites, 0) DESC LIMIT 1",
+        id=answer,
+    )
+    refs += [f"Person:{r['id']}" for r in va]
+    for g in guesses:
+        if g == answer:
+            continue
+        refs.append(f"Character:{g}")
+        shared = [r for t in found.get(g, []) for r in t["refs"]]
+        refs += shared or ([f"Anime:{best[g]}"] if g in best else [])
+    return list(dict.fromkeys(refs))[:150]  # /api/subgraph takes 150
+
+
 def summary(puzzle: dict[str, Any]) -> dict[str, Any]:
     done = [p for p in games.plays("mystery", puzzle["date"]).values() if p["done"]]
     solved = [p["clues"] for p in done if p["solved"]]
