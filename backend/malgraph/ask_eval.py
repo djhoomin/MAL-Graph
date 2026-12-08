@@ -302,7 +302,10 @@ def judge(check: str, question: str, out: dict[str, Any], rubric: str | None = N
     for _ in range(2):  # one retry, for a reply cut short or without JSON
         try:
             text = model.invoke(prompt).text
-            verdict = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
+            try:
+                verdict = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
+            except (AttributeError, ValueError):  # a reply cut short, or a reason with stray quotes, still has its score
+                verdict = {"score": re.search(r'"score"\s*:\s*([\d.]+)', text).group(1), "reason": text}
             value = float(verdict["score"])
             return (value if value in (0.0, 0.5, 1.0) else 0.0), str(verdict.get("reason", ""))[:300]
         except Exception:  # noqa: BLE001

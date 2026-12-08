@@ -88,6 +88,14 @@ sure of it. Don't make the note about an anime in "recent", which the user had n
 
 Reply with JSON only: {"anime_id": <id of the anime the note is about>, "note": "<title line>\\n\\n<the sentences>"}"""
 
+# Added to SHEET_SYSTEM for "-strict" variants. Round 3's one serious miss called an anime a sequel from memory.
+STRICT = """
+
+The sheet is all you know. Call two anime a sequel, prequel, side story, adaptation or the same franchise only when \
+"relations" says so, and name a person only with the job the sheet gives them. Don't describe an anime's story, \
+characters, setting or reputation, since the sheet doesn't have them. If the sheet has little to say about an anime, \
+write about one it says more about."""
+
 KEY_POSITIONS = ["Director", "Original Creator", "Series Composition", "Character Design", "Music"]
 
 # Made-up users: (name, genre, how far down the genre's most popular TV anime their list starts). Each completes 20,
@@ -142,12 +150,19 @@ def fact_sheet(user: str) -> dict[str, Any]:
         return {k: v for k, v in r.items() if v not in (None, [], 0) and k not in ("status", "members")}
 
     voices = db.run(
-        "MATCH (f:Anime)-[:HAS_CHARACTER {role: 'Main'}]->(c1:Character)<-[:VOICES {language: 'Japanese'}]-(p:Person)"
-        "-[:VOICES {language: 'Japanese'}]->(c2:Character)<-[:HAS_CHARACTER {role: 'Main'}]-(g:Anime) "
+        "MATCH (f:Anime)-[:HAS_CHARACTER {role: 'Main'}]->(c1:Character)<-[v1:VOICES {language: 'Japanese'}]-(p:Person)"
+        "-[v2:VOICES {language: 'Japanese'}]->(c2:Character)<-[:HAS_CHARACTER {role: 'Main'}]-(g:Anime) "
         "WHERE f.id IN $focus AND g.id IN $loved AND f.id <> g.id "
-        "RETURN f.id AS focus, p.name AS person, c1.name AS role_here, g.id AS loved, c2.name AS role_there",
+        "RETURN f.id AS focus, p.name AS person, c1.name AS role_here, g.id AS loved, c2.name AS role_there, "
+        "c1.id AS c1, c2.id AS c2, coalesce(v1.rank, 0) AS r1, coalesce(v2.rank, 0) AS r2",
         focus=focus_ids, loved=loved_ids,
     )
+    # Only each character's first Japanese voice, since the others are often the character as a child.
+    first = {r["c"]: r["rank"] for r in db.run(
+        "MATCH (c:Character)<-[v:VOICES {language: 'Japanese'}]-() WHERE c.id IN $ids RETURN c.id AS c, min(coalesce(v.rank, 0)) AS rank",
+        ids=list({r[k] for r in voices for k in ("c1", "c2")}),
+    )}
+    voices = [r for r in voices if r["r1"] == first[r["c1"]] and r["r2"] == first[r["c2"]]]
     staff = db.run(
         "MATCH (f:Anime)<-[w1:WORKED_ON]-(p:Person)-[w2:WORKED_ON]->(g:Anime) WHERE f.id IN $focus AND g.id IN $loved AND f.id <> g.id "
         "WITH f, g, p, [x IN w1.positions WHERE x IN $keys] AS here, [x IN w2.positions WHERE x IN $keys] AS there "
@@ -162,9 +177,22 @@ def fact_sheet(user: str) -> dict[str, Any]:
     )
     relations = db.run(
         "MATCH (f:Anime)-[r:RELATED_TO]->(g:Anime)<-[:LISTED]-(:User {username: $u}) WHERE f.id IN $focus "
-        "RETURN f.id AS focus, r.relation AS relation, g.id AS other, " + db.title("g") + " AS other_title",
+        "RETURN f.id AS focus, r.relation AS relation, " + db.title("f") + " AS f, " + db.title("g") + " AS g",
         focus=focus_ids, u=user,
     )
+    # As a sentence, since round 4's notes read a bare "Prequel" between two ids the wrong way round.
+    relations = [{"focus": r["focus"], "fact": f"{r['g']} is the {r['relation'].lower()} of {r['f']}"} for r in relations]
+    titles = {r["id"]: r["title"] for r in rows}
+
+    def said(kind: str, r: dict[str, Any]) -> str:
+        """A link as a sentence with titles, since the model joins bare ids to the wrong anime."""
+        here, there = titles[r["focus"]], titles[r["loved"]]
+        if kind == "voice actor":
+            return f"{games.natural(r['person'])} voices {games.natural(r['role_here'])} in {here} and {games.natural(r['role_there'])} in {there}"
+        if kind == "staff":
+            return f"{games.natural(r['person'])} did {', '.join(r['job_here'])} on {here} and {', '.join(r['job_there'])} on {there}"
+        return f"{r['studio']} made {here} and {there}"
+
     shared: list[dict[str, Any]] = []
     for kind, found, cap in (("voice actor", voices, 50), ("staff", staff, 40), ("studio", studios, 30)):
         seen: set[tuple[Any, ...]] = set()
@@ -173,7 +201,7 @@ def fact_sheet(user: str) -> dict[str, Any]:
             key = (r["focus"], r.get("person") or r.get("studio"), franchise.get(r["loved"], r["loved"]))
             if not same(r["focus"], r["loved"]) and key not in seen:
                 seen.add(key)
-                picked.append({**{k: games.natural(v) if k == "person" else v for k, v in r.items()}, "kind": kind})
+                picked.append({"focus": r["focus"], "fact": said(kind, r)})
         shared += picked[:cap]
     return {
         "watching": [strip(r) for r in watching],
@@ -230,7 +258,7 @@ async def sheet_note(variant: str, user: str, date: str) -> dict[str, Any]:
             start = time.time()
             answer, anime, error = "", None, ""
             for _ in range(2):  # one retry, for a reply without JSON
-                reply = (await model.ainvoke([("system", SHEET_SYSTEM), ("human", f"{brief.format(date=day)}\n\nFact sheet:\n{content}")])).text
+                reply = (await model.ainvoke([("system", SHEET_SYSTEM + (STRICT if "-strict" in variant else "")), ("human", f"{brief.format(date=day)}\n\nFact sheet:\n{content}")])).text
                 try:
                     got = json.loads(re.search(r"\{.*\}", reply, re.S).group(0))
                     answer, anime, error = str(got["note"]), int(got["anime_id"]), ""
@@ -298,7 +326,10 @@ def grounded(out: dict[str, Any]) -> tuple[float, str]:
     for _ in range(2):  # one retry, for a reply cut short or without JSON
         try:
             text = model.invoke(GROUNDED_PROMPT.format(results=results, answer=out["answer"][:4000])).text
-            verdict = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
+            try:
+                verdict = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
+            except (AttributeError, ValueError):  # a reply cut short, or a reason with stray quotes, still has its score
+                verdict = {"score": re.search(r'"score"\s*:\s*([\d.]+)', text).group(1), "reason": text}
             value = float(verdict["score"])
             return (value if value in (0.0, 0.5, 1.0) else 0.0), str(verdict.get("reason", ""))[:300]
         except Exception:  # noqa: BLE001
@@ -307,7 +338,7 @@ def grounded(out: dict[str, Any]) -> tuple[float, str]:
 
 
 def _base(variant: str) -> str:
-    return variant.removeprefix("sheet-").removesuffix("-fast").removesuffix("-note")
+    return variant.removeprefix("sheet-").removesuffix("-fast").removesuffix("-strict").removesuffix("-note")
 
 
 def score(variant: str, out: dict[str, Any], user: str, use_judge: bool = True) -> dict[str, tuple[float, str]]:
@@ -389,7 +420,7 @@ async def run_langsmith(variant: str, prefix: str, repetitions: int) -> str:
         results = await aevaluate(
             target, data=DATASET, evaluators=[evaluator], summary_evaluators=[across_days],
             experiment_prefix=f"{prefix}-{variant}", max_concurrency=2, num_repetitions=repetitions,
-            metadata={"variant": variant, "brief": brief, "note_system": bool(_system(variant)), "model": os.getenv("OPENROUTER_MODEL", ""),
+            metadata={"variant": variant, "brief": brief, "note_system": bool(_system(variant)), "strict": "-strict" in variant, "model": os.getenv("OPENROUTER_MODEL", ""),
                       "judge": ask_eval.JUDGE_MODEL, "repetitions": repetitions},
         )
         return results.experiment_name
