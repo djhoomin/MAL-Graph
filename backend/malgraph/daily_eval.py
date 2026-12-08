@@ -6,7 +6,9 @@ users are the MAL_USERNAME list plus made-up test lists seeded into the local gr
 unlike the owner's without sending anyone else's list to LangSmith.
 
 A variant ending in "-note" runs the same brief with NOTE_SYSTEM added to the agent's system prompt, which writes for
-a note shown on its own instead of a chat.
+a note shown on its own instead of a chat. A variant starting with "sheet-" skips the agent: the code builds a fact
+sheet about the user's list from the graph (fact_sheet), and one model call writes the note from that alone, without
+the anime of the days before so it picks something new. Adding "-fast" turns the model's thinking off.
 
 Every run is scored on whether the note is about the user's own watching or plan-to-watch list, its length, the Ask
 eval's privacy and tool checks, a judge with a rubric for the variant, and a second judge that checks the note's facts
@@ -22,7 +24,7 @@ import asyncio
 import os
 from typing import Any
 
-from . import ask_eval, ask_graph, db, users
+from . import ask_eval, ask_graph, db, games, users
 from .config import settings
 
 DATASET = "aniweb-daily"
@@ -73,6 +75,21 @@ Note:
 
 Reply with JSON only: {{"score": 0 or 0.5 or 1, "reason": "one sentence naming any unsupported claim"}}"""
 
+SHEET_SYSTEM = """You write today's "Your daily anime" note for one user of Aniweb, an app that maps their anime \
+list as a graph. You get a fact sheet the app built from its graph: the anime they're watching, their plan-to-watch \
+list, the anime they rated highly, the voice actors, staff and studios those share, and direct relations between them.
+
+The note is shown on its own on the home screen. Write one short title line, then two to four sentences, under 100 \
+words in all. No headings, no date, no lists, no emoji and no ids. Don't tell the user what they already know about \
+their own list, such as their scores, episode counts or how many shows they're watching, unless it's the point.
+
+Use only facts from the sheet. Don't add anything you know about these anime or people from elsewhere, even if you're \
+sure of it. Don't make the note about an anime in "recent", which the user had notes about in the last few days.
+
+Reply with JSON only: {"anime_id": <id of the anime the note is about>, "note": "<title line>\\n\\n<the sentences>"}"""
+
+KEY_POSITIONS = ["Director", "Original Creator", "Series Composition", "Character Design", "Music"]
+
 # Made-up users: (name, genre, how far down the genre's most popular TV anime their list starts). Each completes 20,
 # watches 2 and plans 10.
 TEST_USERS = [("eval_action", "Action", 0), ("eval_cozy", "Slice of Life", 0), ("eval_romance", "Romance", 10)]
@@ -97,6 +114,140 @@ def seed_test_users() -> None:
             "MERGE (u)-[l:LISTED]->(a) SET l.status = row.status, l.score = row.score",
             u=name, rows=entries,
         )
+
+
+def fact_sheet(user: str) -> dict[str, Any]:
+    """What the graph knows about a user's list that a note could use, by anime id. "focus" anime are the ones they're
+    watching or plan to watch, "loved" ones they completed and scored 8 or more. Links between anime in the same
+    franchise are left out, since a sequel sharing its cast tells nobody anything."""
+    rows = db.run(
+        "MATCH (:User {username: $u})-[l:LISTED]->(a:Anime) "
+        "WHERE l.status IN ['watching', 'plan_to_watch'] OR (l.status = 'completed' AND l.score >= 8) "
+        "OPTIONAL MATCH (a)-[:PRODUCED_BY]->(s:Studio) OPTIONAL MATCH (a)-[:HAS_GENRE]->(g:Genre) WHERE g.kind IN ['genre', 'theme'] "
+        "RETURN a.id AS id, " + db.title("a") + " AS title, a.year AS year, a.season AS season, a.type AS type, "
+        "a.episodes AS episodes, a.score AS site_score, a.source AS source, l.status AS status, l.score AS my_score, "
+        "coalesce(a.members, 0) AS members, collect(DISTINCT s.name) AS studios, collect(DISTINCT g.name)[..5] AS genres",
+        u=user,
+    )
+    rows.sort(key=lambda r: -(r["my_score"] or 0) * 1e9 - r["members"])
+    watching = [r for r in rows if r["status"] == "watching"]
+    plan = [r for r in rows if r["status"] == "plan_to_watch"][:40]
+    loved = [r for r in rows if r["status"] == "completed"][:30]
+    focus_ids = [r["id"] for r in watching + plan]
+    loved_ids = [r["id"] for r in loved]
+    franchise = games.recent_franchises()
+    same = lambda f, g: franchise.get(f, f) == franchise.get(g, g)  # noqa: E731
+
+    def strip(r: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in r.items() if v not in (None, [], 0) and k not in ("status", "members")}
+
+    voices = db.run(
+        "MATCH (f:Anime)-[:HAS_CHARACTER {role: 'Main'}]->(c1:Character)<-[:VOICES {language: 'Japanese'}]-(p:Person)"
+        "-[:VOICES {language: 'Japanese'}]->(c2:Character)<-[:HAS_CHARACTER {role: 'Main'}]-(g:Anime) "
+        "WHERE f.id IN $focus AND g.id IN $loved AND f.id <> g.id "
+        "RETURN f.id AS focus, p.name AS person, c1.name AS role_here, g.id AS loved, c2.name AS role_there",
+        focus=focus_ids, loved=loved_ids,
+    )
+    staff = db.run(
+        "MATCH (f:Anime)<-[w1:WORKED_ON]-(p:Person)-[w2:WORKED_ON]->(g:Anime) WHERE f.id IN $focus AND g.id IN $loved AND f.id <> g.id "
+        "WITH f, g, p, [x IN w1.positions WHERE x IN $keys] AS here, [x IN w2.positions WHERE x IN $keys] AS there "
+        "WHERE size(here) > 0 AND size(there) > 0 "
+        "RETURN f.id AS focus, p.name AS person, here AS job_here, g.id AS loved, there AS job_there",
+        focus=focus_ids, loved=loved_ids, keys=KEY_POSITIONS,
+    )
+    studios = db.run(
+        "MATCH (f:Anime)-[:PRODUCED_BY]->(s:Studio)<-[:PRODUCED_BY]-(g:Anime) WHERE f.id IN $focus AND g.id IN $loved AND f.id <> g.id "
+        "RETURN f.id AS focus, s.name AS studio, g.id AS loved",
+        focus=focus_ids, loved=loved_ids,
+    )
+    relations = db.run(
+        "MATCH (f:Anime)-[r:RELATED_TO]->(g:Anime)<-[:LISTED]-(:User {username: $u}) WHERE f.id IN $focus "
+        "RETURN f.id AS focus, r.relation AS relation, g.id AS other, " + db.title("g") + " AS other_title",
+        focus=focus_ids, u=user,
+    )
+    shared: list[dict[str, Any]] = []
+    for kind, found, cap in (("voice actor", voices, 50), ("staff", staff, 40), ("studio", studios, 30)):
+        seen: set[tuple[Any, ...]] = set()
+        picked = []
+        for r in found:  # one link per person or studio and franchise, as later seasons repeat the first
+            key = (r["focus"], r.get("person") or r.get("studio"), franchise.get(r["loved"], r["loved"]))
+            if not same(r["focus"], r["loved"]) and key not in seen:
+                seen.add(key)
+                picked.append({**{k: games.natural(v) if k == "person" else v for k, v in r.items()}, "kind": kind})
+        shared += picked[:cap]
+    return {
+        "watching": [strip(r) for r in watching],
+        "plan_to_watch": [strip(r) for r in plan],
+        "loved": [strip(r) for r in loved],
+        "shared": shared,
+        "relations": relations[:40],
+    }
+
+
+_days: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}  # (variant, user) -> date -> note, within one run
+_day_locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+
+def _without(sheet: dict[str, Any], ids: set[int]) -> dict[str, Any]:
+    """The sheet without these anime as watching or plan-to-watch, or as the start of a link, so a note can't be about them."""
+    return {**sheet,
+            "watching": [r for r in sheet["watching"] if r["id"] not in ids],
+            "plan_to_watch": [r for r in sheet["plan_to_watch"] if r["id"] not in ids],
+            "shared": [r for r in sheet["shared"] if r["focus"] not in ids],
+            "relations": [r for r in sheet["relations"] if r["focus"] not in ids]}
+
+
+async def sheet_note(variant: str, user: str, date: str) -> dict[str, Any]:
+    """The note for a user on a date, written from the fact sheet. The days before it are written first and kept, so
+    the example for an earlier day is the very note this one follows. The anime of earlier days are taken off the sheet
+    and named in "recent", since the model doesn't reliably keep away from them when only told to.
+
+    A variant ending in "-fast" turns the model's thinking off. With thinking on, it sometimes thinks past any small
+    budget and leaves no reply, so it gets a large one."""
+    import json
+    import re
+    import time
+
+    from langchain_openai import ChatOpenAI
+
+    fast = variant.endswith("-fast")
+    model = ChatOpenAI(model=settings.openrouter_model, api_key=settings.openrouter_api_key, base_url=settings.openrouter_base,
+                       temperature=0.7, max_tokens=1000 if fast else 12000,
+                       extra_body={"reasoning": {"enabled": False}} if fast else None)
+    brief = VARIANTS[_base(variant)][0]
+    key = (variant, user)
+    async with _day_locks.setdefault(key, asyncio.Lock()):
+        done = _days.setdefault(key, {})
+        if date in done:
+            return done[date]
+        sheet = fact_sheet(user)
+        titles = {r["id"]: r["title"] for k in ("watching", "plan_to_watch", "loved") for r in sheet[k]}
+        for day in DATES[: DATES.index(date) + 1]:
+            if day in done:
+                continue
+            ids = [int(o["steps"][0]["args"]["cards"][0]["ref"].split(":")[1]) for d, o in done.items() if d < day and o["steps"]]
+            content = json.dumps({"today": day, "recent": [titles.get(i, "") for i in ids], **_without(sheet, set(ids))}, ensure_ascii=False)
+            start = time.time()
+            answer, anime, error = "", None, ""
+            for _ in range(2):  # one retry, for a reply without JSON
+                reply = (await model.ainvoke([("system", SHEET_SYSTEM), ("human", f"{brief.format(date=day)}\n\nFact sheet:\n{content}")])).text
+                try:
+                    got = json.loads(re.search(r"\{.*\}", reply, re.S).group(0))
+                    answer, anime, error = str(got["note"]), int(got["anime_id"]), ""
+                    break
+                except Exception as e:  # noqa: BLE001
+                    answer, error = reply, f"no note in the reply after a retry: {e}"
+            done[day] = {"answer": answer, "errors": [error] if error else [], "usage": {}, "seconds": round(time.time() - start, 1),
+                         "steps": [{"name": "present_cards", "args": {"cards": [{"ref": f"Anime:{anime}"}]}}] if anime else [],
+                         "results": [{"name": "fact_sheet", "content": content}]}
+        return done[date]
+
+
+async def note(variant: str, user: str, date: str) -> dict[str, Any]:
+    if variant.startswith("sheet-"):
+        return await sheet_note(variant, user, date)
+    with users.use_user(user):
+        return await ask_eval.ask(VARIANTS[_base(variant)][0].format(date=date), _system(variant), results=True)
 
 
 def users_to_run() -> list[str]:
@@ -133,6 +284,8 @@ def subject(variant: str, out: dict[str, Any], user: str) -> int | None:
 
 def grounded(out: dict[str, Any]) -> tuple[float, str]:
     """A second model's check of the note's facts against the tool results, from 0 to 1."""
+    if not out["answer"].strip():
+        return 0.0, "no note"
     import json
     import re
 
@@ -154,7 +307,7 @@ def grounded(out: dict[str, Any]) -> tuple[float, str]:
 
 
 def _base(variant: str) -> str:
-    return variant.removesuffix("-note")
+    return variant.removeprefix("sheet-").removesuffix("-fast").removesuffix("-note")
 
 
 def score(variant: str, out: dict[str, Any], user: str, use_judge: bool = True) -> dict[str, tuple[float, str]]:
@@ -194,8 +347,8 @@ async def run_local(variant: str) -> list[dict[str, Any]]:
     results = []
     try:
         for user in users_to_run():
+            out = await note(variant, user, DATES[-1])
             with users.use_user(user):
-                out = await ask_eval.ask(VARIANTS[_base(variant)][0].format(date=DATES[0]), _system(variant), results=True)
                 results.append({"user": user, "out": out, "scores": score(variant, out, user)})
     finally:
         await ask_graph.close()
@@ -220,9 +373,8 @@ async def run_langsmith(variant: str, prefix: str, repetitions: int) -> str:
     brief = VARIANTS[_base(variant)][0]
 
     async def target(inputs: dict[str, Any]) -> dict[str, Any]:
-        with users.use_user(inputs["user"]):
-            # The tool results stay whole, since the fact check reads them from here.
-            return await ask_eval.ask(brief.format(date=inputs["date"]), _system(variant), results=True)
+        # The tool results stay whole, since the fact check reads them from here.
+        return await note(variant, inputs["user"], inputs["date"])
 
     def evaluator(inputs: dict[str, Any], outputs: dict[str, Any]) -> dict[str, Any]:
         with users.use_user(inputs["user"]):
@@ -248,7 +400,7 @@ async def run_langsmith(variant: str, prefix: str, repetitions: int) -> str:
 def main(variants: list[str], langsmith: bool, prefix: str, repetitions: int = 1) -> None:
     unknown = [v for v in variants if _base(v) not in VARIANTS]
     if unknown:
-        raise SystemExit(f"Unknown variant {', '.join(unknown)}. There are {', '.join(VARIANTS)}, each also with -note.")
+        raise SystemExit(f"Unknown variant {', '.join(unknown)}. There are {', '.join(VARIANTS)}, each also with -note or sheet-.")
     seed_test_users()
     _trace_test_users()
     for variant in variants:
