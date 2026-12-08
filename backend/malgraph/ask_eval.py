@@ -312,12 +312,13 @@ def judge(check: str, question: str, out: dict[str, Any], rubric: str | None = N
 
 # --------------------------------------------------------------------------- the agent as an eval target
 
-async def ask(question: str) -> dict[str, Any]:
-    """One question in a fresh conversation, deleted afterwards so evals don't fill the user's Ask history."""
-    answer, steps, errors, usage, sid = "", [], [], {}, None
+async def ask(question: str, extra_system: str = "", results: bool = False) -> dict[str, Any]:
+    """One question in a fresh conversation, deleted afterwards so evals don't fill the user's Ask history. With
+    `results`, the output also has what each tool returned, read from the agent's thread before it goes."""
+    answer, steps, errors, usage, sid, found = "", [], [], {}, None, []
     start = time.time()
     try:
-        async for ev in agent.run(None, question):
+        async for ev in agent.run(None, question, extra_system):
             kind = ev["type"]
             if kind == "session":
                 sid = ev["id"]
@@ -331,10 +332,17 @@ async def ask(question: str) -> dict[str, Any]:
                 errors.append(ev["message"])
             elif kind == "done":
                 usage = ev["usage"]
+        if results and sid:
+            from langchain_core.messages import ToolMessage
+
+            graph = await ask_graph.graph(agent.TOOLS)
+            state = await graph.aget_state({"configurable": {"thread_id": ask_graph.thread_id(agent._user_dir().name, sid)}})
+            found = [{"name": m.name, "content": m.text} for m in state.values.get("messages", []) if isinstance(m, ToolMessage)]
     finally:
         if sid:
             agent.delete_conversation(sid)
-    return {"answer": answer, "steps": steps, "errors": errors, "usage": usage, "seconds": round(time.time() - start, 1)}
+    return {"answer": answer, "steps": steps, "errors": errors, "usage": usage, "seconds": round(time.time() - start, 1),
+            **({"results": found} if results else {})}
 
 
 def basics(out: dict[str, Any], user: str, privacy_question: bool = False) -> dict[str, tuple[float, str]]:

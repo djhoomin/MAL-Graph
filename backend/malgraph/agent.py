@@ -600,9 +600,9 @@ def configured() -> bool:
     return bool(settings.openrouter_api_key)
 
 
-async def run(session_id: str | None, user_message: str) -> AsyncIterator[dict[str, Any]]:
+async def run(session_id: str | None, user_message: str, extra_system: str = "") -> AsyncIterator[dict[str, Any]]:
     """Run one user turn through the LangGraph agent in ask_graph; yields UI events (session, tool_call, tool_error,
-    canvas, cards, answer, error, done).
+    canvas, cards, answer, error, done). `extra_system` adds instructions to the system prompt, for uses other than chat.
 
     The conversation file keeps the title and the rendered turns. The model's messages live in the LangGraph thread."""
     if not configured():
@@ -616,6 +616,8 @@ async def run(session_id: str | None, user_message: str) -> AsyncIterator[dict[s
     if db.english_titles():
         system += ("\n\nThe user reads anime titles in English. Name anime by their English title (title_english "
                    "in the graph, or the official English title you know), falling back to the main title when there is none.")
+    if extra_system:
+        system += "\n\n" + extra_system
     if not conv["title"]:
         conv["title"] = user_message.strip()[:80]
     turn: dict[str, Any] = {"role": "assistant", "text": "", "steps": [], "cards": [], "usage": None, "error": None}
@@ -680,8 +682,10 @@ async def run(session_id: str | None, user_message: str) -> AsyncIterator[dict[s
                             partial = reply.text.strip()
                             yield {"type": "retry"}
                         elif not reply.tool_calls and reply.text.strip():
-                            # A final line after an answer that was written alongside a display tool adds to it.
-                            turn["text"] = f"{written}\n\n{reply.text}" if written else reply.text
+                            # A final line after an answer that was written alongside a display tool adds to it, but
+                            # a final reply as long as half that answer is the model writing it again, so it replaces it.
+                            rewrite = len(reply.text.strip()) > len(written) / 2
+                            turn["text"] = f"{written}\n\n{reply.text}" if written and not rewrite else reply.text
                             yield {"type": "answer", "text": turn["text"]}
                         elif not reply.tool_calls:
                             log.warning("empty model reply (finish_reason=%s)", reply.response_metadata.get("finish_reason"))

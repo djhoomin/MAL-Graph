@@ -163,7 +163,7 @@ def eval_ask(
 
 @app.command("eval-daily")
 def eval_daily(
-    variant: str = typer.Option("open,pick", help="Comma list of briefs to try, from daily_eval.VARIANTS"),
+    variant: str = typer.Option("open,pick", help="Comma list of briefs to try, from daily_eval.VARIANTS, each also with -note for the note instructions"),
     langsmith: bool = typer.Option(False, help="Record each variant as a LangSmith experiment (needs LANGSMITH_API_KEY)"),
     prefix: str = typer.Option("daily", help="LangSmith experiment name prefix, followed by the variant"),
     repetitions: int = typer.Option(1, help="Times each user and day is run in a LangSmith experiment"),
