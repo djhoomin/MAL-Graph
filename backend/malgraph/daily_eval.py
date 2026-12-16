@@ -96,6 +96,13 @@ The sheet is all you know. Call two anime a sequel, prequel, side story, adaptat
 characters, setting or reputation, since the sheet doesn't have them. If the sheet has little to say about an anime, \
 write about one it says more about."""
 
+# Who checks a "-checked" note before it's kept: the note model itself without thinking, or Claude Haiku. Neither is
+# the eval's judge, which would grade its own corrections.
+CHECKERS = {"checked": settings.openrouter_model, "haiku": "anthropic/claude-haiku-5.5"}
+REWRITE = """A fact check of your note found this: {reason}
+
+Write the note again so every claim is on the fact sheet, and leave out anything it doesn't say. Same JSON reply."""
+
 KEY_POSITIONS = ["Director", "Original Creator", "Series Composition", "Character Design", "Music"]
 
 # Made-up users: (name, genre, how far down the genre's most popular TV anime their list starts). Each completes 20,
@@ -238,7 +245,8 @@ async def sheet_note(variant: str, user: str, date: str) -> dict[str, Any]:
 
     from langchain_openai import ChatOpenAI
 
-    fast = variant.endswith("-fast")
+    fast = "-fast" in variant
+    checker = next((c for c in CHECKERS if f"-{c}" in variant), "")
     model = ChatOpenAI(model=settings.openrouter_model, api_key=settings.openrouter_api_key, base_url=settings.openrouter_base,
                        temperature=0.7, max_tokens=1000 if fast else 12000,
                        extra_body={"reasoning": {"enabled": False}} if fast else None)
@@ -257,15 +265,28 @@ async def sheet_note(variant: str, user: str, date: str) -> dict[str, Any]:
             content = json.dumps({"today": day, "recent": [titles.get(i, "") for i in ids], **_without(sheet, set(ids))}, ensure_ascii=False)
             start = time.time()
             answer, anime, error = "", None, ""
-            for _ in range(2):  # one retry, for a reply without JSON
-                reply = (await model.ainvoke([("system", SHEET_SYSTEM + (STRICT if "-strict" in variant else "")), ("human", f"{brief.format(date=day)}\n\nFact sheet:\n{content}")])).text
+            messages = [("system", SHEET_SYSTEM + (STRICT if "-strict" in variant else "")), ("human", f"{brief.format(date=day)}\n\nFact sheet:\n{content}")]
+            check: dict[str, Any] = {}
+            for attempt in range(3):  # one retry for a reply without JSON, and one rewrite after a failed check
+                reply = (await model.ainvoke(messages)).text
                 try:
                     got = json.loads(re.search(r"\{.*\}", reply, re.S).group(0))
                     answer, anime, error = str(got["note"]), int(got["anime_id"]), ""
-                    break
                 except Exception as e:  # noqa: BLE001
                     answer, error = reply, f"no note in the reply after a retry: {e}"
-            done[day] = {"answer": answer, "errors": [error] if error else [], "usage": {}, "seconds": round(time.time() - start, 1),
+                    if check:  # a broken rewrite keeps the checked note
+                        answer, anime, error = check["first_note"], check["first_anime"], ""
+                    elif attempt == 0:
+                        continue
+                    break
+                if not checker or check:
+                    break
+                value, reason = await asyncio.to_thread(grounded, {"answer": answer, "results": [{"name": "fact_sheet", "content": content}]}, checker)
+                check = {"score": value, "reason": reason, "first_note": answer, "first_anime": anime}
+                if value == 1:
+                    break
+                messages += [("ai", reply), ("human", REWRITE.format(reason=reason))]
+            done[day] = {"check": check, "answer": answer, "errors": [error] if error else [], "usage": {}, "seconds": round(time.time() - start, 1),
                          "steps": [{"name": "present_cards", "args": {"cards": [{"ref": f"Anime:{anime}"}]}}] if anime else [],
                          "results": [{"name": "fact_sheet", "content": content}]}
         return done[date]
@@ -310,8 +331,9 @@ def subject(variant: str, out: dict[str, Any], user: str) -> int | None:
     return min(at)[1] if at else None
 
 
-def grounded(out: dict[str, Any]) -> tuple[float, str]:
-    """A second model's check of the note's facts against the tool results, from 0 to 1."""
+def grounded(out: dict[str, Any], checker: str = "") -> tuple[float, str]:
+    """A second model's check of the note's facts against the tool results, from 0 to 1. The eval scores with the
+    judge model. A "-checked" variant checks its own notes before scoring, with `checker`, one of CHECKERS."""
     if not out["answer"].strip():
         return 0.0, "no note"
     import json
@@ -319,8 +341,9 @@ def grounded(out: dict[str, Any]) -> tuple[float, str]:
 
     from langchain_openai import ChatOpenAI
 
-    model = ChatOpenAI(model=ask_eval.JUDGE_MODEL, api_key=settings.openrouter_api_key, base_url=settings.openrouter_base,
-                       temperature=0, max_tokens=1000)
+    model = ChatOpenAI(model=CHECKERS.get(checker, ask_eval.JUDGE_MODEL), api_key=settings.openrouter_api_key,
+                       base_url=settings.openrouter_base, temperature=0, max_tokens=1000,
+                       extra_body={"reasoning": {"enabled": False}} if checker == "checked" else None)
     results = "\n\n".join(f"{r['name']}: {r['content']}" for r in out.get("results", []))[-30000:] or "none"
     text = ""
     for _ in range(2):  # one retry, for a reply cut short or without JSON
@@ -338,7 +361,7 @@ def grounded(out: dict[str, Any]) -> tuple[float, str]:
 
 
 def _base(variant: str) -> str:
-    return variant.removeprefix("sheet-").removesuffix("-fast").removesuffix("-strict").removesuffix("-note")
+    return variant.removeprefix("sheet-").split("-")[0]
 
 
 def score(variant: str, out: dict[str, Any], user: str, use_judge: bool = True) -> dict[str, tuple[float, str]]:
@@ -420,7 +443,7 @@ async def run_langsmith(variant: str, prefix: str, repetitions: int) -> str:
         results = await aevaluate(
             target, data=DATASET, evaluators=[evaluator], summary_evaluators=[across_days],
             experiment_prefix=f"{prefix}-{variant}", max_concurrency=2, num_repetitions=repetitions,
-            metadata={"variant": variant, "brief": brief, "note_system": bool(_system(variant)), "strict": "-strict" in variant, "model": os.getenv("OPENROUTER_MODEL", ""),
+            metadata={"variant": variant, "brief": brief, "note_system": bool(_system(variant)), "strict": "-strict" in variant, "checker": next((CHECKERS[c] for c in CHECKERS if f"-{c}" in variant), ""), "model": os.getenv("OPENROUTER_MODEL", ""),
                       "judge": ask_eval.JUDGE_MODEL, "repetitions": repetitions},
         )
         return results.experiment_name
