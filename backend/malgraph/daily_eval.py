@@ -26,7 +26,7 @@ from typing import Any
 
 from . import ask_eval, ask_graph, db, users
 from .config import settings
-from .daily_note import BRIEFS, LINK_SYSTEM, WANTED, fact_sheet, pick_link
+from .daily_note import BRIEFS, LINK_SYSTEM, PLAIN, STORY, WANTED, fact_sheet, link_input, pick_link
 from .daily_note import without as _without
 
 DATASET = "aniweb-daily"
@@ -171,11 +171,9 @@ async def sheet_note(variant: str, user: str, date: str) -> dict[str, Any]:
             system, forced = SHEET_SYSTEM + (STRICT if "-strict" in variant else ""), None
             link = pick_link(_without(sheet, set(ids)), _base(variant), user, day) if "-link" in variant else None
             if link:  # without a link the note falls back to the whole sheet
-                rows = {r["id"]: r for k in ("watching", "plan_to_watch", "loved") for r in sheet[k]}
-                status = "watching" if any(r["id"] == link["focus"] for r in sheet["watching"]) else "plan to watch"
-                content = json.dumps({"today": day, "link": link["fact"], "anime": {**rows[link["focus"]], "on_my_list_as": status},
-                                      "loved": rows[link["loved"]]}, ensure_ascii=False)
-                system, forced = LINK_SYSTEM, link["focus"]
+                story = "-story" in variant
+                content = link_input(sheet, link, day, story=story, trim="-trim" in variant)
+                system, forced = LINK_SYSTEM + (PLAIN + STORY if story else PLAIN if "-plain" in variant else ""), link["focus"]
             messages = [("system", system), ("human", f"{brief.format(date=day)}\n\n{'Link' if link else 'Fact sheet'}:\n{content}")]
             check: dict[str, Any] = {}
             for attempt in range(3):  # one retry for a reply without JSON, and one rewrite after a failed check
@@ -278,12 +276,28 @@ def _base(variant: str) -> str:
 def score(variant: str, out: dict[str, Any], user: str, use_judge: bool = True) -> dict[str, tuple[float, str]]:
     words = len(out["answer"].split())
     brief, rubric = VARIANTS[_base(variant)]
+    if variant.startswith("sheet-"):  # the judge otherwise marks notes down for not looking anything up
+        rubric += (" The app looked up the facts before the note was written and gave them to the writer, so the note "
+                   "makes no tool calls. Don't mark it down for that.")
     return {
+        "filler": filler(variant, out, user),
         "on_list": on_list(variant, out, user),
         "length": (float(0 < words <= MAX_WORDS), f"{words} words"),
         **ask_eval.basics(out, user),
         **({"judge": ask_eval.judge(variant, brief, out, rubric), "grounded": grounded(out)} if use_judge else {}),
     }
+
+
+def filler(variant: str, out: dict[str, Any], user: str) -> tuple[float, str]:
+    """0 when the note pads itself out with the episode count or three or more of the anime's genres, which the first
+    live note did and which reads like a template after a week."""
+    text = out["answer"].lower()
+    anime = subject(variant, out, user)
+    genres = [r["g"] for r in db.run("MATCH (:Anime {id: $a})-[:HAS_GENRE]->(g:Genre) RETURN toLower(g.name) AS g", a=anime)] if anime else []
+    named = [g for g in genres if g in text]
+    if "episode" in text:
+        return 0.0, "mentions episodes"
+    return (0.0 if len(named) >= 3 else 1.0), f"names {len(named)} of its genres: {', '.join(named)}"
 
 
 def different_days(variant: str, runs: list[tuple[str, str, dict[str, Any]]]) -> tuple[float, str]:

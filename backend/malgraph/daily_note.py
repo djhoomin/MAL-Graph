@@ -38,13 +38,23 @@ the link and what it knows about both anime. Make the link the point of the note
 saying the app picked it.
 
 The note is shown on its own on the home screen. Write one short title line, then two to four sentences, under 100 \
-words in all. No headings, no date, no lists, no emoji and no ids. Don't tell the user what they already know about \
-their own list, such as their scores, unless it's the point.
+words in all. No headings, no date, no lists, no emoji and no ids. Say that they rated the other anime highly or \
+are watching it, since that's why the link matters, but don't repeat their exact scores.
 
 Use only the link and the facts given. Don't add anything you know about these anime or people from elsewhere, and \
 don't link either anime to any other show.
 
 Reply with JSON only: {"note": "<title line>\\n\\n<the sentences>"}"""
+# Round 7 found notes padded with genres and episode counts. A rule against it, and the anime's descriptions as
+# something better to say, fixed that. STORY keeps the description from taking over the note.
+PLAIN = """
+
+Don't list the anime's genres or mention how many episodes it has. Say what makes it worth starting instead, from \
+what you're given."""
+STORY = """
+
+Say what the anime is about in one sentence, in your own words, from its description. Don't retell the plot or reuse \
+the description's wording, and keep the link as the point of the note."""
 LINK_KINDS = ["voice actor", "staff", "studio"]
 
 
@@ -184,6 +194,33 @@ def _recent(username: str, day: str) -> set[int]:
     return ids
 
 
+def _description(text: str | None) -> str:
+    """A synopsis without its source credit, cut to about 800 characters at a sentence end."""
+    text = re.sub(r"\s*[\[(](Written by|Source:)[^\])]*[\])]\s*$", "", (text or "").strip())
+    if len(text) <= 800:
+        return text
+    cut = text[:800]
+    return cut[: cut.rfind(". ") + 1] or cut
+
+
+def link_input(sheet: dict[str, Any], link: dict[str, Any], day: str, story: bool = False, trim: bool = False) -> str:
+    """What the model gets: the link, and what the sheet knows about both anime. `trim` leaves out genres and episode
+    counts, and `story` adds each anime's description."""
+    rows = {r["id"]: r for k in ("watching", "plan_to_watch", "loved") for r in sheet[k]}
+    told = {}
+    if story:
+        told = {r["id"]: _description(r["s"]) for r in db.run(
+            "MATCH (a:Anime) WHERE a.id IN $ids RETURN a.id AS id, a.synopsis AS s", ids=[link["focus"], link["loved"]])}
+
+    def about(i: int) -> dict[str, Any]:
+        row = {k: v for k, v in rows[i].items() if not (trim and k in ("genres", "episodes"))}
+        return {**row, "description": told[i]} if told.get(i) else row
+
+    status = "watching" if any(r["id"] == link["focus"] for r in sheet["watching"]) else "plan to watch"
+    return json.dumps({"today": day, "link": link["fact"], "anime": {**about(link["focus"]), "on_my_list_as": status},
+                       "loved": about(link["loved"])}, ensure_ascii=False)
+
+
 def write(username: str, day: str) -> dict[str, Any] | None:
     """Today's note from the model, or None when the list has no link to write about. Raises RuntimeError when the
     model fails twice."""
@@ -195,15 +232,12 @@ def write(username: str, day: str) -> dict[str, Any] | None:
         brief, link = "open", pick_link(sheet, "open", username, day)
     if not link:
         return None
-    rows = {r["id"]: r for k in ("watching", "plan_to_watch", "loved") for r in sheet[k]}
-    status = "watching" if any(r["id"] == link["focus"] for r in sheet["watching"]) else "plan to watch"
-    content = json.dumps({"today": day, "link": link["fact"], "anime": {**rows[link["focus"]], "on_my_list_as": status},
-                          "loved": rows[link["loved"]]}, ensure_ascii=False)
+    content = link_input(sheet, link, day, story=True)
     model = ChatOpenAI(model=settings.daily_note_model, api_key=settings.openrouter_api_key, base_url=settings.openrouter_base,
                        temperature=0.7, max_tokens=4000,
                        # Mistral 5 can't turn thinking off, so it gets as little as it allows.
                        extra_body={"reasoning": {"effort": "low"} if "mistral" in settings.daily_note_model else {"enabled": False}})
-    messages = [("system", LINK_SYSTEM), ("human", f"{BRIEFS[brief].format(date=day)}\n\nLink:\n{content}")]
+    messages = [("system", LINK_SYSTEM + PLAIN + STORY), ("human", f"{BRIEFS[brief].format(date=day)}\n\nLink:\n{content}")]
     for _ in range(2):  # one retry, for a reply without JSON
         try:
             reply = model.invoke(messages).text
