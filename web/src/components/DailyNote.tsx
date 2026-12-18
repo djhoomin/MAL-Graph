@@ -14,17 +14,30 @@ function dismissedOn(): string | null {
   }
 }
 
-/** "Your daily anime", over the graph until it's closed for the day. Nothing shows if there's no note. */
+function remember(date: string | null) {
+  try {
+    if (date) localStorage.setItem(DISMISSED_KEY, date)
+    else localStorage.removeItem(DISMISSED_KEY)
+  } catch {
+    /* storage blocked: the note is just open again on the next visit */
+  }
+}
+
+/** "Your daily anime", over the graph. Closing it leaves a small button that opens it again, and it stays closed
+ *  for the rest of the day. Nothing shows if there's no note. */
 export function DailyNote() {
   const username = useStore((s) => s.me?.username)
   const [shown, setShown] = useState<{ date: string; note: Note } | null>(null)
+  const [open, setOpen] = useState(true)
   useEffect(() => {
     if (!username) return
     let live = true
     api
       .dailyNote()
       .then((r) => {
-        if (live && r.note && dismissedOn() !== r.date) setShown({ date: r.date, note: r.note })
+        if (!live || !r.note) return
+        setShown({ date: r.date, note: r.note })
+        setOpen(dismissedOn() !== r.date)
       })
       .catch(() => {}) // the note is extra, so a failure just leaves it out
     return () => {
@@ -34,13 +47,21 @@ export function DailyNote() {
   if (!shown) return null
   const { date, note } = shown
   const close = () => {
-    try {
-      localStorage.setItem(DISMISSED_KEY, date)
-    } catch {
-      /* storage blocked: it comes back on the next visit */
-    }
-    setShown(null)
+    remember(date)
+    setOpen(false)
   }
+  if (!open)
+    return (
+      <button
+        className="daily-note-reopen float-panel"
+        onClick={() => {
+          remember(null)
+          setOpen(true)
+        }}
+      >
+        Your daily anime
+      </button>
+    )
   return (
     <section className="daily-note float-panel" aria-labelledby="daily-note-title">
       <div className="daily-note-head">
