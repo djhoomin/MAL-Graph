@@ -103,6 +103,40 @@ REWRITE = """A fact check of your note found this: {reason}
 
 Write the note again so every claim is on the fact sheet, and leave out anything it doesn't say. Same JSON reply."""
 
+# For "-link" variants: the code picks the link and the model only writes around it. Rounds 4 and 5 still had notes
+# that linked an anime to the wrong one, which a model can't do if it doesn't choose the link.
+LINK_SYSTEM = """You write today's "Your daily anime" note for one user of Aniweb, an app that maps their anime list \
+as a graph. The app has picked today's link between an anime on their list and one they rated highly, and gives you \
+the link and what it knows about both anime. Make the link the point of the note, without calling it a link or \
+saying the app picked it.
+
+The note is shown on its own on the home screen. Write one short title line, then two to four sentences, under 100 \
+words in all. No headings, no date, no lists, no emoji and no ids. Don't tell the user what they already know about \
+their own list, such as their scores, unless it's the point.
+
+Use only the link and the facts given. Don't add anything you know about these anime or people from elsewhere, and \
+don't link either anime to any other show.
+
+Reply with JSON only: {"note": "<title line>\\n\\n<the sentences>"}"""
+LINK_KINDS = ["voice actor", "staff", "studio"]
+
+
+def pick_link(sheet: dict[str, Any], base: str, user: str, day: str) -> dict[str, Any] | None:
+    """The day's link: a kind that turns with the date, then one link of it picked at random, seeded by user and day."""
+    import datetime
+    import random
+
+    allowed = {r["id"] for k in WANTED[base] for r in sheet[k]}
+    links = [link for link in sheet["shared"] if link["focus"] in allowed]
+    turn = datetime.date.fromisoformat(day).toordinal()
+    for i in range(len(LINK_KINDS)):
+        kind = LINK_KINDS[(turn + i) % len(LINK_KINDS)]
+        found = [link for link in links if link["kind"] == kind]
+        if found:
+            return random.Random(f"{user}-{day}").choice(found)
+    return None
+
+
 KEY_POSITIONS = ["Director", "Original Creator", "Series Composition", "Character Design", "Music"]
 
 # Made-up users: (name, genre, how far down the genre's most popular TV anime their list starts). Each completes 20,
@@ -208,7 +242,7 @@ def fact_sheet(user: str) -> dict[str, Any]:
             key = (r["focus"], r.get("person") or r.get("studio"), franchise.get(r["loved"], r["loved"]))
             if not same(r["focus"], r["loved"]) and key not in seen:
                 seen.add(key)
-                picked.append({"focus": r["focus"], "fact": said(kind, r)})
+                picked.append({"focus": r["focus"], "loved": r["loved"], "kind": kind, "fact": said(kind, r)})
         shared += picked[:cap]
     return {
         "watching": [strip(r) for r in watching],
@@ -248,8 +282,9 @@ async def sheet_note(variant: str, user: str, date: str) -> dict[str, Any]:
     fast = "-fast" in variant
     checker = next((c for c in CHECKERS if f"-{c}" in variant), "")
     model = ChatOpenAI(model=settings.openrouter_model, api_key=settings.openrouter_api_key, base_url=settings.openrouter_base,
-                       temperature=0.7, max_tokens=1000 if fast else 12000,
-                       extra_body={"reasoning": {"enabled": False}} if fast else None)
+                       temperature=0.7, max_tokens=4000 if fast else 12000,
+                       # Mistral 5 can't turn thinking off, so "-fast" asks it for as little as it allows.
+                       extra_body={"reasoning": {"effort": "low"} if "mistral" in settings.openrouter_model else {"enabled": False}} if fast else None)
     brief = VARIANTS[_base(variant)][0]
     key = (variant, user)
     async with _day_locks.setdefault(key, asyncio.Lock()):
@@ -265,13 +300,21 @@ async def sheet_note(variant: str, user: str, date: str) -> dict[str, Any]:
             content = json.dumps({"today": day, "recent": [titles.get(i, "") for i in ids], **_without(sheet, set(ids))}, ensure_ascii=False)
             start = time.time()
             answer, anime, error = "", None, ""
-            messages = [("system", SHEET_SYSTEM + (STRICT if "-strict" in variant else "")), ("human", f"{brief.format(date=day)}\n\nFact sheet:\n{content}")]
+            system, forced = SHEET_SYSTEM + (STRICT if "-strict" in variant else ""), None
+            link = pick_link(_without(sheet, set(ids)), _base(variant), user, day) if "-link" in variant else None
+            if link:  # without a link the note falls back to the whole sheet
+                rows = {r["id"]: r for k in ("watching", "plan_to_watch", "loved") for r in sheet[k]}
+                status = "watching" if any(r["id"] == link["focus"] for r in sheet["watching"]) else "plan to watch"
+                content = json.dumps({"today": day, "link": link["fact"], "anime": {**rows[link["focus"]], "on_my_list_as": status},
+                                      "loved": rows[link["loved"]]}, ensure_ascii=False)
+                system, forced = LINK_SYSTEM, link["focus"]
+            messages = [("system", system), ("human", f"{brief.format(date=day)}\n\n{'Link' if link else 'Fact sheet'}:\n{content}")]
             check: dict[str, Any] = {}
             for attempt in range(3):  # one retry for a reply without JSON, and one rewrite after a failed check
                 reply = (await model.ainvoke(messages)).text
                 try:
                     got = json.loads(re.search(r"\{.*\}", reply, re.S).group(0))
-                    answer, anime, error = str(got["note"]), int(got["anime_id"]), ""
+                    answer, anime, error = str(got["note"]), forced or int(got["anime_id"]), ""
                 except Exception as e:  # noqa: BLE001
                     answer, error = reply, f"no note in the reply after a retry: {e}"
                     if check:  # a broken rewrite keeps the checked note
@@ -443,7 +486,7 @@ async def run_langsmith(variant: str, prefix: str, repetitions: int) -> str:
         results = await aevaluate(
             target, data=DATASET, evaluators=[evaluator], summary_evaluators=[across_days],
             experiment_prefix=f"{prefix}-{variant}", max_concurrency=2, num_repetitions=repetitions,
-            metadata={"variant": variant, "brief": brief, "note_system": bool(_system(variant)), "strict": "-strict" in variant, "checker": next((CHECKERS[c] for c in CHECKERS if f"-{c}" in variant), ""), "model": os.getenv("OPENROUTER_MODEL", ""),
+            metadata={"variant": variant, "brief": brief, "note_system": bool(_system(variant)), "strict": "-strict" in variant, "link": "-link" in variant, "checker": next((CHECKERS[c] for c in CHECKERS if f"-{c}" in variant), ""), "model": os.getenv("OPENROUTER_MODEL", ""),
                       "judge": ask_eval.JUDGE_MODEL, "repetitions": repetitions},
         )
         return results.experiment_name
