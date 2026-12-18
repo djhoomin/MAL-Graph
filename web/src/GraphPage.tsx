@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef } from 'react'
 import { AppMenu } from './components/AppMenu'
+import { DailyNote } from './components/DailyNote'
 import { FiltersButton } from './components/FiltersButton'
 import { GolfPanel } from './components/GolfPanel'
 import { GraphCanvas } from './components/GraphCanvas'
@@ -73,6 +74,7 @@ export function GraphPage() {
 
       {showWelcome && <Welcome />}
       {!showWelcome && !golfing && <SyncPill />}
+      {!showWelcome && !golfing && !syncRunning && <DailyNote />}
       {golfing && !showWelcome && <GolfPanel />}
 
       {/* These two stay mounted, so screen readers notice when their text changes. */}

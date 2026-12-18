@@ -44,6 +44,7 @@ export function PrivacyPage() {
           <li>{al ? 'Your AniList username.' : 'Your MyAnimeList or AniList username, whichever you signed in with.'}</li>
           <li>Your anime list. For each anime that means its status, your score, the episodes you've watched, whether you're rewatching it and when you last updated it. Private lists are included, because you sign in with your own account.</li>
           <li>The questions you ask in Ask the graph, the answers, and how many questions you asked each day.</li>
+          <li>Your daily anime note for each day, which names the anime it's about.</li>
           <li>Your plays of the daily games, meaning your Graph Golf moves and score, your Odd one out picks, your Mystery character guesses, and every Kiss Marry Kill round you finish, which make up your collection.</li>
           <li>Who you've linked with in Taste match, and your open invite link.</li>
         </ul>
@@ -67,7 +68,7 @@ export function PrivacyPage() {
               <li>AniList, if you sign in with it, for signing in and reading your list.</li>
             </>
           )}
-          <li>OpenRouter, only when you use Ask the graph. Your question and the graph data the assistant looks up, which can include your list, go to OpenRouter and the AI model provider it sends them to. They handle it under their own privacy policies.</li>
+          <li>OpenRouter, when you use Ask the graph and once a day for your daily anime note. For Ask, your question and the graph data the assistant looks up, which can include your list, go to OpenRouter and the AI model provider it sends them to. For the note, the two anime it's about, your status and score for them, and the person or studio they share go there. They handle it under their own privacy policies.</li>
           <li>Scaleway, which hosts the site and its backups in the Netherlands.</li>
         </ul>
 
@@ -82,7 +83,7 @@ export function PrivacyPage() {
           <p className="doc-done">Your data has been deleted and you are signed out. Copies in backups disappear within 30 days.</p>
         ) : me?.username && me.sign_in ? (
           <>
-            <p>This removes your list, your Ask conversations, your game plays and your Taste match links from Aniweb straight away, and signs you out. Copies in backups disappear within 30 days. Your {al ? 'AniList' : 'MyAnimeList or AniList'} account isn't affected, and signing in again would read your list again.</p>
+            <p>This removes your list, your Ask conversations, your daily anime notes, your game plays and your Taste match links from Aniweb straight away, and signs you out. Copies in backups disappear within 30 days. Your {al ? 'AniList' : 'MyAnimeList or AniList'} account isn't affected, and signing in again would read your list again.</p>
             {confirming ? (
               <div className="doc-confirm">
                 <p>

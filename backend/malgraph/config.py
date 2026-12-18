@@ -42,6 +42,7 @@ class Settings:
     ask_daily_limit: int = int(os.getenv("ASK_DAILY_LIMIT", "30"))  # questions per user per day; 0 means no cap
     ask_unlimited_users: str = os.getenv("ASK_UNLIMITED_USERS", "")  # comma list; MAL_USERNAME is always unlimited
     openrouter_base: str = os.getenv("OPENROUTER_BASE", "https://openrouter.ai/api/v1")
+    daily_note_model: str = os.getenv("DAILY_NOTE_MODEL", "mistralai/mistral-5-flash")  # writes "Your daily anime"
 
     @property
     def anilist_source(self) -> bool:

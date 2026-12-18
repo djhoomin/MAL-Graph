@@ -36,10 +36,12 @@ export function ShowButton({ load, select }: { load: () => Promise<GraphPayload>
         onClick={() => {
           setBusy(true)
           setError(null)
-          showOnGraph(load, select).catch((e) => {
-            setError(errorText(e))
-            setBusy(false)
-          })
+          showOnGraph(load, select)
+            .then(() => setBusy(false)) // for a button that stays on screen, like the daily note's
+            .catch((e) => {
+              setError(errorText(e))
+              setBusy(false)
+            })
         }}
         disabled={busy}
       >

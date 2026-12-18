@@ -270,6 +270,14 @@ export async function* ask(message: string, sessionId: string | null, signal?: A
   }
 }
 
+/** "Your daily anime": a short note about one anime on the user's list, with the nodes that show what it's about. */
+export interface DailyNote {
+  title: string
+  text: string
+  anime: number
+  refs: string[]
+}
+
 export const api = {
   search: (q: string, limit = 8, kinds?: Label[]) =>
     req<{ query: string; results: Partial<Record<Label, GNode[]>> }>(`/api/search${qs({ q, limit, kinds: kinds?.join(',') })}`),
@@ -294,6 +302,7 @@ export const api = {
   renameConversation: (id: string, title: string) =>
     req<{ id: string; title: string }>(`/api/conversations/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }) }),
   deleteConversation: (id: string) => req<{ deleted: boolean }>(`/api/conversations/${id}`, { method: 'DELETE' }),
+  dailyNote: () => req<{ date: string; note: DailyNote | null }>('/api/daily-note'),
   subgraph: (refs: string[]) =>
     req<GraphPayload>('/api/subgraph', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refs }) }),
   answerFeedback: (id: string, runId: string, score: number | null) =>

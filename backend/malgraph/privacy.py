@@ -1,7 +1,7 @@
 """Deleting everything Aniweb stores about a user ("Delete my data").
 
 Personal data lives in five places: the user's node and LISTED edges in Memgraph, their Ask conversations and
-usage (one folder), their plays of Graph Golf and the other daily games, their taste match links and invites, and
+usage (one folder), their plays of Graph Golf and the other daily games and their daily anime notes (stored like plays), their taste match links and invites, and
 short-lived memory (sync queue, caches, cooldowns). The shared graph of anime, characters and people is public MAL data and stays. Nightly backups age out within 30 days.
 """
 from __future__ import annotations

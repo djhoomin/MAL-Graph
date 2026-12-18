@@ -24,8 +24,10 @@ import asyncio
 import os
 from typing import Any
 
-from . import ask_eval, ask_graph, db, games, users
+from . import ask_eval, ask_graph, db, users
 from .config import settings
+from .daily_note import BRIEFS, LINK_SYSTEM, WANTED, fact_sheet, pick_link
+from .daily_note import without as _without
 
 DATASET = "aniweb-daily"
 DATES = ["2026-12-08", "2026-12-09"]  # two days per user, to see whether the note changes from day to day
@@ -33,15 +35,13 @@ MAX_WORDS = 150  # the briefs ask for under 120, with some slack
 
 VARIANTS = {
     "open": (
-        "Today is {date}. Write my daily anime note for today. Look at what I'm watching and what I plan to watch, find "
-        "the one thing about it you think I'd most enjoy hearing today, and tell me in under 120 words.",
+        BRIEFS["open"],
         "A good note is about the user's own watching or plan-to-watch list, tells them one specific thing they likely "
         "didn't know or hadn't connected, such as a shared voice actor, director or source, and reads like a friendly "
         "daily note: short, concrete and worth opening the app for. Generic praise or a list of facts is weak.",
     ),
     "pick": (
-        "Today is {date}. Write my daily anime note for today. Pick one anime from my plan-to-watch list for me to start "
-        "today, and tell me why in under 120 words, drawing on what I'm watching now or have rated highly.",
+        BRIEFS["pick"],
         "A good note picks exactly one anime from the user's plan-to-watch list and gives a reason tied to their own "
         "list, such as a voice actor, director, studio or genre they rated well or are watching now. A pick from "
         "outside the plan-to-watch list, several picks, or a reason that would suit anyone is weak.",
@@ -103,46 +103,11 @@ REWRITE = """A fact check of your note found this: {reason}
 
 Write the note again so every claim is on the fact sheet, and leave out anything it doesn't say. Same JSON reply."""
 
-# For "-link" variants: the code picks the link and the model only writes around it. Rounds 4 and 5 still had notes
-# that linked an anime to the wrong one, which a model can't do if it doesn't choose the link.
-LINK_SYSTEM = """You write today's "Your daily anime" note for one user of Aniweb, an app that maps their anime list \
-as a graph. The app has picked today's link between an anime on their list and one they rated highly, and gives you \
-the link and what it knows about both anime. Make the link the point of the note, without calling it a link or \
-saying the app picked it.
 
-The note is shown on its own on the home screen. Write one short title line, then two to four sentences, under 100 \
-words in all. No headings, no date, no lists, no emoji and no ids. Don't tell the user what they already know about \
-their own list, such as their scores, unless it's the point.
-
-Use only the link and the facts given. Don't add anything you know about these anime or people from elsewhere, and \
-don't link either anime to any other show.
-
-Reply with JSON only: {"note": "<title line>\\n\\n<the sentences>"}"""
-LINK_KINDS = ["voice actor", "staff", "studio"]
-
-
-def pick_link(sheet: dict[str, Any], base: str, user: str, day: str) -> dict[str, Any] | None:
-    """The day's link: a kind that turns with the date, then one link of it picked at random, seeded by user and day."""
-    import datetime
-    import random
-
-    allowed = {r["id"] for k in WANTED[base] for r in sheet[k]}
-    links = [link for link in sheet["shared"] if link["focus"] in allowed]
-    turn = datetime.date.fromisoformat(day).toordinal()
-    for i in range(len(LINK_KINDS)):
-        kind = LINK_KINDS[(turn + i) % len(LINK_KINDS)]
-        found = [link for link in links if link["kind"] == kind]
-        if found:
-            return random.Random(f"{user}-{day}").choice(found)
-    return None
-
-
-KEY_POSITIONS = ["Director", "Original Creator", "Series Composition", "Character Design", "Music"]
 
 # Made-up users: (name, genre, how far down the genre's most popular TV anime their list starts). Each completes 20,
 # watches 2 and plans 10.
 TEST_USERS = [("eval_action", "Action", 0), ("eval_cozy", "Slice of Life", 0), ("eval_romance", "Romance", 10)]
-WANTED = {"open": ["watching", "plan_to_watch"], "pick": ["plan_to_watch"]}
 
 
 def seed_test_users() -> None:
@@ -165,105 +130,8 @@ def seed_test_users() -> None:
         )
 
 
-def fact_sheet(user: str) -> dict[str, Any]:
-    """What the graph knows about a user's list that a note could use, by anime id. "focus" anime are the ones they're
-    watching or plan to watch, "loved" ones they completed and scored 8 or more. Links between anime in the same
-    franchise are left out, since a sequel sharing its cast tells nobody anything."""
-    rows = db.run(
-        "MATCH (:User {username: $u})-[l:LISTED]->(a:Anime) "
-        "WHERE l.status IN ['watching', 'plan_to_watch'] OR (l.status = 'completed' AND l.score >= 8) "
-        "OPTIONAL MATCH (a)-[:PRODUCED_BY]->(s:Studio) OPTIONAL MATCH (a)-[:HAS_GENRE]->(g:Genre) WHERE g.kind IN ['genre', 'theme'] "
-        "RETURN a.id AS id, " + db.title("a") + " AS title, a.year AS year, a.season AS season, a.type AS type, "
-        "a.episodes AS episodes, a.score AS site_score, a.source AS source, l.status AS status, l.score AS my_score, "
-        "coalesce(a.members, 0) AS members, collect(DISTINCT s.name) AS studios, collect(DISTINCT g.name)[..5] AS genres",
-        u=user,
-    )
-    rows.sort(key=lambda r: -(r["my_score"] or 0) * 1e9 - r["members"])
-    watching = [r for r in rows if r["status"] == "watching"]
-    plan = [r for r in rows if r["status"] == "plan_to_watch"][:40]
-    loved = [r for r in rows if r["status"] == "completed"][:30]
-    focus_ids = [r["id"] for r in watching + plan]
-    loved_ids = [r["id"] for r in loved]
-    franchise = games.recent_franchises()
-    same = lambda f, g: franchise.get(f, f) == franchise.get(g, g)  # noqa: E731
-
-    def strip(r: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in r.items() if v not in (None, [], 0) and k not in ("status", "members")}
-
-    voices = db.run(
-        "MATCH (f:Anime)-[:HAS_CHARACTER {role: 'Main'}]->(c1:Character)<-[v1:VOICES {language: 'Japanese'}]-(p:Person)"
-        "-[v2:VOICES {language: 'Japanese'}]->(c2:Character)<-[:HAS_CHARACTER {role: 'Main'}]-(g:Anime) "
-        "WHERE f.id IN $focus AND g.id IN $loved AND f.id <> g.id "
-        "RETURN f.id AS focus, p.name AS person, c1.name AS role_here, g.id AS loved, c2.name AS role_there, "
-        "c1.id AS c1, c2.id AS c2, coalesce(v1.rank, 0) AS r1, coalesce(v2.rank, 0) AS r2",
-        focus=focus_ids, loved=loved_ids,
-    )
-    # Only each character's first Japanese voice, since the others are often the character as a child.
-    first = {r["c"]: r["rank"] for r in db.run(
-        "MATCH (c:Character)<-[v:VOICES {language: 'Japanese'}]-() WHERE c.id IN $ids RETURN c.id AS c, min(coalesce(v.rank, 0)) AS rank",
-        ids=list({r[k] for r in voices for k in ("c1", "c2")}),
-    )}
-    voices = [r for r in voices if r["r1"] == first[r["c1"]] and r["r2"] == first[r["c2"]]]
-    staff = db.run(
-        "MATCH (f:Anime)<-[w1:WORKED_ON]-(p:Person)-[w2:WORKED_ON]->(g:Anime) WHERE f.id IN $focus AND g.id IN $loved AND f.id <> g.id "
-        "WITH f, g, p, [x IN w1.positions WHERE x IN $keys] AS here, [x IN w2.positions WHERE x IN $keys] AS there "
-        "WHERE size(here) > 0 AND size(there) > 0 "
-        "RETURN f.id AS focus, p.name AS person, here AS job_here, g.id AS loved, there AS job_there",
-        focus=focus_ids, loved=loved_ids, keys=KEY_POSITIONS,
-    )
-    studios = db.run(
-        "MATCH (f:Anime)-[:PRODUCED_BY]->(s:Studio)<-[:PRODUCED_BY]-(g:Anime) WHERE f.id IN $focus AND g.id IN $loved AND f.id <> g.id "
-        "RETURN f.id AS focus, s.name AS studio, g.id AS loved",
-        focus=focus_ids, loved=loved_ids,
-    )
-    relations = db.run(
-        "MATCH (f:Anime)-[r:RELATED_TO]->(g:Anime)<-[:LISTED]-(:User {username: $u}) WHERE f.id IN $focus "
-        "RETURN f.id AS focus, r.relation AS relation, " + db.title("f") + " AS f, " + db.title("g") + " AS g",
-        focus=focus_ids, u=user,
-    )
-    # As a sentence, since round 4's notes read a bare "Prequel" between two ids the wrong way round.
-    relations = [{"focus": r["focus"], "fact": f"{r['g']} is the {r['relation'].lower()} of {r['f']}"} for r in relations]
-    titles = {r["id"]: r["title"] for r in rows}
-
-    def said(kind: str, r: dict[str, Any]) -> str:
-        """A link as a sentence with titles, since the model joins bare ids to the wrong anime."""
-        here, there = titles[r["focus"]], titles[r["loved"]]
-        if kind == "voice actor":
-            return f"{games.natural(r['person'])} voices {games.natural(r['role_here'])} in {here} and {games.natural(r['role_there'])} in {there}"
-        if kind == "staff":
-            return f"{games.natural(r['person'])} did {', '.join(r['job_here'])} on {here} and {', '.join(r['job_there'])} on {there}"
-        return f"{r['studio']} made {here} and {there}"
-
-    shared: list[dict[str, Any]] = []
-    for kind, found, cap in (("voice actor", voices, 50), ("staff", staff, 40), ("studio", studios, 30)):
-        seen: set[tuple[Any, ...]] = set()
-        picked = []
-        for r in found:  # one link per person or studio and franchise, as later seasons repeat the first
-            key = (r["focus"], r.get("person") or r.get("studio"), franchise.get(r["loved"], r["loved"]))
-            if not same(r["focus"], r["loved"]) and key not in seen:
-                seen.add(key)
-                picked.append({"focus": r["focus"], "loved": r["loved"], "kind": kind, "fact": said(kind, r)})
-        shared += picked[:cap]
-    return {
-        "watching": [strip(r) for r in watching],
-        "plan_to_watch": [strip(r) for r in plan],
-        "loved": [strip(r) for r in loved],
-        "shared": shared,
-        "relations": relations[:40],
-    }
-
-
 _days: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}  # (variant, user) -> date -> note, within one run
 _day_locks: dict[tuple[str, str], asyncio.Lock] = {}
-
-
-def _without(sheet: dict[str, Any], ids: set[int]) -> dict[str, Any]:
-    """The sheet without these anime as watching or plan-to-watch, or as the start of a link, so a note can't be about them."""
-    return {**sheet,
-            "watching": [r for r in sheet["watching"] if r["id"] not in ids],
-            "plan_to_watch": [r for r in sheet["plan_to_watch"] if r["id"] not in ids],
-            "shared": [r for r in sheet["shared"] if r["focus"] not in ids],
-            "relations": [r for r in sheet["relations"] if r["focus"] not in ids]}
 
 
 async def sheet_note(variant: str, user: str, date: str) -> dict[str, Any]:

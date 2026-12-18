@@ -371,6 +371,12 @@ button.wide { display: block; width: 100%; margin-top: 8px; }
 
 /* background fetch progress */
 .sync-pill { position: absolute; z-index: 28; top: calc(var(--safe-top) + var(--gap) + 52px); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; padding: 8px 14px; border-radius: 12px; font-size: 12px; max-width: calc(100vw - 2 * var(--gap)); }
+.daily-note { position: absolute; z-index: 27; top: calc(var(--safe-top) + var(--gap) + 52px); left: var(--gap); width: min(340px, calc(100vw - 2 * var(--gap))); padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 6px; }
+.daily-note-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: -4px; }
+.daily-note h2 { margin: 0; }
+.daily-note p { margin: 0; font-size: 13px; line-height: 1.45; }
+/* On a phone the note would cover the node card, Ask and the sync progress, so it waits for them to close. */
+@media (max-width: 700px) { .shell.has-card .daily-note, .shell.ask-open .daily-note { display: none; } }
 .sync-pill .progress { display: block; height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
 .sync-pill .progress i { display: block; height: 100%; background: var(--accent); transition: width 0.4s; }
 .shell.has-card .sync-pill { left: calc(50% - 180px); }

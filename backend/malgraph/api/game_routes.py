@@ -1,4 +1,4 @@
-"""/api/odd, /api/mystery and /api/yay: Odd one out, Mystery character and Yay or Nay. Daily Kiss Marry Kill lives in
+"""/api/odd, /api/mystery, /api/yay and /api/daily-note: Odd one out, Mystery character, Yay or Nay and the daily anime note. Daily Kiss Marry Kill lives in
 kmk_routes."""
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from .. import games, mystery, odd, users, yay
+from .. import daily_note, games, mystery, odd, users, yay
 
 router = APIRouter()
 
@@ -18,6 +18,12 @@ def _user() -> str:
     if not username:
         raise HTTPException(401, "Sign in to play")
     return username
+
+
+@router.get("/api/daily-note")
+async def daily_note_today() -> dict[str, Any]:
+    """Today's "Your daily anime" note, written on the first visit of the day. None when there's nothing to say."""
+    return {"date": games.today(), "note": await run_in_threadpool(daily_note.today, _user())}
 
 
 class Pick(BaseModel):

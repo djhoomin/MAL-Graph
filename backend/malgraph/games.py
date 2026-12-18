@@ -19,7 +19,7 @@ from typing import Any
 from . import db
 from .config import settings
 
-GAMES = ("odd", "mystery", "kmk", "yay")
+GAMES = ("odd", "mystery", "kmk", "yay", "note")  # "note" holds each user's daily anime note (daily_note.py)
 
 _make_locks = {g: threading.Lock() for g in GAMES}  # one puzzle is made at a time per game
 _play_lock = threading.Lock()
