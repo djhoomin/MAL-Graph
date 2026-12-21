@@ -85,9 +85,11 @@ def fact_sheet(user: str) -> dict[str, Any]:
         "OPTIONAL MATCH (a)-[:PRODUCED_BY]->(s:Studio) OPTIONAL MATCH (a)-[:HAS_GENRE]->(g:Genre) WHERE g.kind IN ['genre', 'theme'] "
         "RETURN a.id AS id, " + db.title("a") + " AS title, a.year AS year, a.season AS season, a.type AS type, "
         "a.episodes AS episodes, a.score AS site_score, a.source AS source, l.status AS status, l.score AS my_score, "
-        "coalesce(a.members, 0) AS members, collect(DISTINCT s.name) AS studios, collect(DISTINCT g.name)[..5] AS genres",
-        u=user,
+        "coalesce(a.members, 0) AS members, a.status = 'Not yet aired' AND coalesce(a.aired_from, '9') > $now AS unaired, "
+        "collect(DISTINCT s.name) AS studios, collect(DISTINCT g.name)[..5] AS genres",
+        u=user, now=games.today(),
     )
+    rows = [r for r in rows if not r["unaired"]]  # a note shouldn't suggest starting something that isn't out yet
     rows.sort(key=lambda r: -(r["my_score"] or 0) * 1e9 - r["members"])
     watching = [r for r in rows if r["status"] == "watching"]
     plan = [r for r in rows if r["status"] == "plan_to_watch"][:40]
@@ -98,7 +100,7 @@ def fact_sheet(user: str) -> dict[str, Any]:
     same = lambda f, g: franchise.get(f, f) == franchise.get(g, g)  # noqa: E731
 
     def strip(r: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in r.items() if v not in (None, [], 0) and k not in ("status", "members")}
+        return {k: v for k, v in r.items() if v not in (None, [], 0) and k not in ("status", "members", "unaired")}
 
     voices = db.run(
         "MATCH (f:Anime)-[:HAS_CHARACTER {role: 'Main'}]->(c1:Character)<-[v1:VOICES {language: 'Japanese'}]-(p:Person)"
