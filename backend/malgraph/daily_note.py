@@ -39,7 +39,8 @@ saying the app picked it.
 
 The note is shown on its own on the home screen. Write one short title line, then two to four sentences, under 100 \
 words in all. No headings, no date, no lists, no emoji and no ids. Say that they rated the other anime highly or \
-are watching it, since that's why the link matters, but don't repeat their exact scores.
+are watching it, since that's why the link matters, but don't repeat their exact scores. If they've already seen \
+earlier parts of the anime's series, write it as the next part of a series they know.
 
 Use only the link and the facts given. Don't add anything you know about these anime or people from elsewhere, and \
 don't link either anime to any other show.
@@ -159,7 +160,7 @@ def fact_sheet(user: str) -> dict[str, Any]:
                                "refs": [f"Studio:{r['sid']}"] if kind == "studio" else [f"Person:{r['pid']}"]
                                + ([f"Character:{r['c1']}", f"Character:{r['c2']}"] if kind == "voice actor" else [])})
         shared += picked[:cap]
-    return {
+    return {"user": user,
         "watching": [strip(r) for r in watching],
         "plan_to_watch": [strip(r) for r in plan],
         "loved": [strip(r) for r in loved],
@@ -219,7 +220,16 @@ def link_input(sheet: dict[str, Any], link: dict[str, Any], day: str, story: boo
         return {**row, "description": told[i]} if told.get(i) else row
 
     status = "watching" if any(r["id"] == link["focus"] for r in sheet["watching"]) else "plan to watch"
-    return json.dumps({"today": day, "link": link["fact"], "anime": {**about(link["focus"]), "on_my_list_as": status},
+    anime = {**about(link["focus"]), "on_my_list_as": status}
+    franchise = games.recent_franchises()
+    root = franchise.get(link["focus"], link["focus"])
+    seen = [r["title"] for r in db.run(
+        "MATCH (:User {username: $u})-[l:LISTED]->(a:Anime) WHERE l.status = 'completed' AND a.id IN $ids "
+        "RETURN " + db.title("a") + " AS title ORDER BY coalesce(a.aired_from, '') ",
+        u=sheet["user"], ids=[i for i, r in franchise.items() if r == root and i != link["focus"]])]
+    if seen:  # without this a later season reads as a new show (a "Start Beastars Final Season" note)
+        anime["already_seen_from_this_series"] = seen
+    return json.dumps({"today": day, "link": link["fact"], "anime": anime,
                        "loved": about(link["loved"])}, ensure_ascii=False)
 
 
